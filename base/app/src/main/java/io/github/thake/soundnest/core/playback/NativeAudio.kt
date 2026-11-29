@@ -159,7 +159,14 @@ object NativeAudio : io.github.thake.soundnest.spotify.AccountAudio {
         if (positionMs != null && positionMs > 0 && e.awaitLoaded(trackUri ?: contextUri.takeIf { it.startsWith("spotify:track:") }, since, LOAD_WAIT_MS)) e.seekTo(positionMs)
     }
     override suspend fun pause() { engine?.pause() }
-    override suspend fun resume() { val e = ready(); foreground(); e.resume() }
+    override suspend fun resume() {
+        val hadPlayback = holdsPlayback
+        val e = ready()
+        foreground()
+        // When the engine was torn down (e.g. dealer disconnect while paused), a freshly registered
+        // device has no session yet and must transfer+restore playback onto itself.
+        if (hadPlayback) e.resume() else e.transfer("restore")
+    }
 
     /** The playback service in the foreground before the engine's player asks for the audio (Android refuses it otherwise). */
     private suspend fun foreground() {

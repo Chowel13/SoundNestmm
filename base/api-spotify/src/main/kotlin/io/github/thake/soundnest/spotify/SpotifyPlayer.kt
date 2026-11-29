@@ -1881,7 +1881,16 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     override suspend fun resume() {
         userPlays()
-        activeOutside()?.let { a -> pausedByUser = false; a.resume(); return }
+        // If native engine is enabled and no external Connect speaker is selected, wake/resume it
+        // even when holdsPlayback became false (e.g. after a dealer disconnect while paused),
+        // unless the WebView page itself is actively holding local playback.
+        val nativeAudio = audio?.takeIf { it.on && !mirroring && !remoteSelected() }
+        if (nativeAudio != null && (nativeAudio.holdsPlayback || lastMedia?.active != true)) {
+            pausedByUser = false
+            val resumed = runCatching { nativeAudio.resume() }
+                .onFailure { bridge.logger?.invoke("resume outside the page failed (${it.message}): falling back to the page") }
+            if (resumed.isSuccess) return
+        }
         // The user's pick around an ad they paused during: played now, in one play (held by
         // [playAsked] if an ad or a reload is still on), not the song before the ad.
         val pick = pickAfterPause?.takeIf { pausedByUser }

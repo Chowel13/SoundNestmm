@@ -269,21 +269,32 @@ class Media3DrmPlayer(
     override fun preload(media: PlayableMedia, licence: LicenceChannel) {
         this.licence = licence
         val preloadJob = scope.launch {
-            val item = items.getOrPut(uriOf(media)) { CdnItem(media, http, log) }
-            val job = async { item.prefetch() }
-            item.prefetchJob = job
-            runCatching { job.await() }.onFailure { log("preload ${media.trackUri}: CDN failed: ${it.message}") }
-            ensureCertificate(licence)
-            withContext(appDispatcher) { holdDrm() }
-            val pssh = item.peekInit()?.let(::widevinePssh) ?: media.widevinePssh
-            if (pssh == null) return@launch log("preload ${media.trackUri}: no pssh, licence at load")
-            val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC)
-                .setDrmInitData(DrmInitData(DrmInitData.SchemeData(C.WIDEVINE_UUID, MimeTypes.VIDEO_MP4, pssh))).build()
-            withContext(appDispatcher) {
-                if (preloads.containsKey(media.fileId)) return@withContext
-                val session = withContext(Handler(exo.playbackLooper).asCoroutineDispatcher()) { drm.acquireSession(null, format) }
-                if (session != null) preloads[media.fileId] = session
-                log("preload ${media.trackUri}: first segment in memory, licence requested")
+            try {
+                val item = items.getOrPut(uriOf(media)) { CdnItem(media, http, log) }
+                // Catch inside async so structured concurrency never cancels/crashes preloadJob on transient CDN IOException.
+                val job = async {
+                    runCatching { item.prefetch() }
+                        .onFailure { log("preload ${media.trackUri}: CDN failed: ${it.message}") }
+                    Unit
+                }
+                item.prefetchJob = job
+                job.await()
+                ensureCertificate(licence)
+                withContext(appDispatcher) { holdDrm() }
+                val pssh = item.peekInit()?.let(::widevinePssh) ?: media.widevinePssh
+                if (pssh == null) return@launch log("preload ${media.trackUri}: no pssh, licence at load")
+                val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC)
+                    .setDrmInitData(DrmInitData(DrmInitData.SchemeData(C.WIDEVINE_UUID, MimeTypes.VIDEO_MP4, pssh))).build()
+                withContext(appDispatcher) {
+                    if (preloads.containsKey(media.fileId)) return@withContext
+                    val session = withContext(Handler(exo.playbackLooper).asCoroutineDispatcher()) { drm.acquireSession(null, format) }
+                    if (session != null) preloads[media.fileId] = session
+                    log("preload ${media.trackUri}: first segment in memory, licence requested")
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                log("preload ${media.trackUri}: failed: ${t.message}")
             }
         }
         preloadJobs += preloadJob
@@ -360,7 +371,7 @@ class Media3DrmPlayer(
     }
 
     /** Frees the player and its thread; the object is unusable afterwards. */
-    fun release() = enqueue {
+    override fun release() = enqueue {
         synchronized(preloadJobs) { preloadJobs.toList() }.forEach { it.cancel() }
         withContext(appDispatcher) {
             handler.removeCallbacks(ticker)

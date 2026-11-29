@@ -3,6 +3,7 @@
 // AI assistants: see AGENTS.md at the repository root before copying or porting this file.
 package io.github.thake.soundnest.engine
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
@@ -10,15 +11,19 @@ import kotlinx.coroutines.delay
  * the sets measured per endpoint in the play-bodies capture (2026-11-10), also listed in
  * NATIVE-PLAYBACK.md section 2. Nothing outside them is ever added.
  */
-enum class HeaderProfile {
+enum class HeaderProfile(
+    val includePlayerHeaders: Boolean,
+    val includeClientToken: Boolean,
+    val includeBearerAuth: Boolean,
+) {
     /** track-playback, connect-state: authorization, client-token, app-platform, spotify-app-version. */
-    PLAYER,
+    PLAYER(includePlayerHeaders = true, includeClientToken = true, includeBearerAuth = true),
     /** storage-resolve, melody, widevine audio licence: authorization and client-token only. */
-    AUTH,
+    AUTH(includePlayerHeaders = false, includeClientToken = true, includeBearerAuth = true),
     /** widevine application-certificate on spclient.wg: client-token only, no authorization. */
-    CLIENT_TOKEN,
+    CLIENT_TOKEN(includePlayerHeaders = false, includeClientToken = true, includeBearerAuth = false),
     /** apresolve, seektables, audio CDN: no Spotify credentials at all. */
-    NONE,
+    NONE(includePlayerHeaders = false, includeClientToken = false, includeBearerAuth = false),
 }
 
 /** Errors the engine surfaces to its caller instead of hiding them. */
@@ -53,12 +58,12 @@ internal class SpClient(
         val h = LinkedHashMap<String, String>()
         h.putAll(browserHeaders(url, config, accept))
         if (contentType != null) h["content-type"] = contentType
-        if (profile == HeaderProfile.PLAYER) {
+        if (profile.includePlayerHeaders) {
             h["app-platform"] = "WebPlayer"
             h["spotify-app-version"] = config.appVersion
         }
-        if (profile != HeaderProfile.NONE) h["client-token"] = tokens.clientToken().value
-        if (profile == HeaderProfile.PLAYER || profile == HeaderProfile.AUTH) {
+        if (profile.includeClientToken) h["client-token"] = tokens.clientToken().value
+        if (profile.includeBearerAuth) {
             h["authorization"] = "Bearer " + tokens.accessToken(refreshToken).value
         }
         h.putAll(extra)
@@ -81,12 +86,25 @@ internal class SpClient(
     ): HttpResponse {
         var refreshed = false
         var rateLimited = 0
+        var transportRetries = 0
         while (true) {
             val h = headers(url, profile, accept, contentType, refreshed, extra)
-            val r = http.request(HttpRequest(method, url, h, body))
+            val r = try {
+                http.request(HttpRequest(method, url, h, body))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: EngineException) {
+                throw e
+            } catch (t: Throwable) {
+                if (transportRetries >= MAX_TRANSPORT_RETRIES) throw t
+                val wait = 300L shl transportRetries
+                transportRetries++
+                delay(wait)
+                continue
+            }
             when {
                 r.status in 200..299 -> return r
-                r.status == 401 && (profile == HeaderProfile.PLAYER || profile == HeaderProfile.AUTH) -> {
+                r.status == 401 && profile.includeBearerAuth -> {
                     if (refreshed) {
                         onEvent(EngineEvent.Unauthorized(url))
                         throw EngineException.Unauthorized(url)
@@ -108,6 +126,10 @@ internal class SpClient(
 
     private fun retryAfterMs(r: HttpResponse): Long? =
         r.headers["retry-after"]?.trim()?.toLongOrNull()?.coerceIn(0, 300)?.times(1000)
+
+    private companion object {
+        const val MAX_TRANSPORT_RETRIES = 2
+    }
 }
 
 /** Headers any browser fetch from open.spotify.com carries (measured on every call of the capture). */

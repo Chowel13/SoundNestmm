@@ -162,7 +162,17 @@ class NativeEngine(
         try {
             connectionId = awaitConnectionId(ws)
             player.setListener { playerInputs.trySend(it) }
-            jobs += scope.launch { for (e in playerInputs) handlePlayerEvent(e) }
+            jobs += scope.launch {
+                for (e in playerInputs) {
+                    try {
+                        handlePlayerEvent(e)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        emit(EngineEvent.Failure("player event: ${t.message ?: t::class.simpleName}"))
+                    }
+                }
+            }
             jobs += scope.launch { readDealer(ws) }
             jobs += scope.launch { while (true) { delay(30_000); runCatching { ws.send("""{"type":"ping"}""") } } }
 
