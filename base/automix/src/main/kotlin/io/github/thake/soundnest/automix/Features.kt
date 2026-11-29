@@ -70,8 +70,8 @@ class Features private constructor(
             val bassBands = (0 until BANDS).count { edges[it + 1] * binHz <= 150.0 }.coerceAtLeast(2)
             val lowBin = (LOW_HZ / binHz).toInt()
             val highBin = (HIGH_HZ / binHz).toInt()
-            val bassFrom = ceil(io.github.thake.soundnest.automix.segue.SegueTuning.BASS_LOW_HZ / binHz).toInt().coerceAtLeast(1)
-            val bassTo = floor(io.github.thake.soundnest.automix.segue.SegueTuning.BASS_HIGH_HZ / binHz).toInt()
+            val bassFrom = ceil(AutomixConstants.BASS_LOW_HZ / binHz).toInt().coerceAtLeast(1)
+            val bassTo = floor(AutomixConstants.BASS_HIGH_HZ / binHz).toInt()
 
             val onset = FloatArray(frames)
             val bassOnset = FloatArray(frames)

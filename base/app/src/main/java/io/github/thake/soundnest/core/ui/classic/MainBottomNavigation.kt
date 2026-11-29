@@ -164,7 +164,7 @@ fun MainBottomNavigation(navController: NavHostController) {
     )
 }
 
-private val TabItems: List<Routes> = listOf(Routes.Home, Routes.Search, Routes.Library)
+private val TabItems: List<Routes.TabRoute> = listOf(Routes.Home, Routes.Search, Routes.Library)
 
 /** The tab shown (also on its sub-pages) and what a tap on a tab does; shared by the bar and the rail. */
 private class TabNavigation(private val navController: NavHostController, private val state: androidx.compose.runtime.MutableState<String>, private val currentRoute: String?) {

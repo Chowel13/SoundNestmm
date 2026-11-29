@@ -395,7 +395,10 @@ private fun ArtistOverviewContent(
                         tint = if (isThisArtist && io.github.thake.soundnest.core.di.Graph.currentSongState.shuffle.value) SpotifyGreen else AppText,
                         modifier = Modifier.pressable(0.96f) {
                                 if (tracks.isNotEmpty()) {
-                                    io.github.thake.soundnest.core.di.Graph.currentSongState.startShuffled(tracks.map { it.song })
+                                    val songs = tracks.map { it.song }
+                                    io.github.thake.soundnest.core.di.Graph.currentSongState.shuffle.value = true
+                                    io.github.thake.soundnest.core.di.Graph.currentSongState.updateQueue(songs)
+                                    SongPlayer.shufflePlay(songs)
                                 }
                             }
                             .size(26.dp)

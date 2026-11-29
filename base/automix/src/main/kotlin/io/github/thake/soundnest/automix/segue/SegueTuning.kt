@@ -79,8 +79,8 @@ data class SegueTuning(
         const val PLANNER_SOUNDNEST = 1
 
         /** The band where two bass lines mask each other [U]. Fixed at analysis: not varied by the harness. */
-        const val BASS_LOW_HZ = 20.0
-        const val BASS_HIGH_HZ = 150.0
+        const val BASS_LOW_HZ = io.github.thake.soundnest.automix.AutomixConstants.BASS_LOW_HZ
+        const val BASS_HIGH_HZ = io.github.thake.soundnest.automix.AutomixConstants.BASS_HIGH_HZ
 
         /** Measurement: how far each parameter is varied [I], and the corpus split for tuning, validation, final test [I]. */
         const val STABILITY_RANGE = 0.20

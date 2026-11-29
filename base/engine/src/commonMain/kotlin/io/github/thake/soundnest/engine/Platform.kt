@@ -124,6 +124,9 @@ interface DrmPlayer {
 
     /** Transport figures of the current item for the end-of-track report (zeros when unknown). */
     fun metrics(): PlaybackMetrics = PlaybackMetrics()
+
+    /** Releases underlying platform resources (threads, decoders, DRM sessions). */
+    fun release() {}
 }
 
 /** What the core gives the player to fetch and decrypt for one track. */

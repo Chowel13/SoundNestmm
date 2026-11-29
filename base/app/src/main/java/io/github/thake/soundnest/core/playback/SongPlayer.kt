@@ -121,7 +121,13 @@ object SongPlayer {
 
     private val api: SoundNestApi get() = SoundNestRuntime.api
     private val scope get() = SoundNestRuntime.scope
-    private val overlayBackends = OverlayBackendRouter(listOf(AudiblePlaybackBackend, LocalPlaybackBackend))
+    @Volatile
+    private var overlayBackends = OverlayBackendRouter(listOf(LocalPlaybackBackend))
+
+    /** Registers overlay [PlaybackBackend]s in priority order from the composition root (`Graph`). */
+    fun registerOverlayBackends(backends: List<PlaybackBackend>) {
+        overlayBackends = OverlayBackendRouter(backends)
+    }
 
     // ── Player state ──
     @Volatile private var playing = false

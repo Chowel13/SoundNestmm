@@ -4,44 +4,52 @@ import androidx.annotation.DrawableRes
 import io.github.thake.soundnest.R
 
 sealed class Routes(
-    @DrawableRes val icon : Int = 0,
-    val label : String,
-    val route : String,
-    /** Official label (per system language) for the bottom navigation, 0 = none. */
-    @androidx.annotation.StringRes val labelRes: Int = 0,
+    val label: String,
+    val route: String,
 ) {
-    object Home : Routes(icon = R.drawable.ic_home_filled, label = "Home", route = "home", labelRes = R.string.navigationbar_musicappitems_home_title)
-    object Search : Routes(icon = R.drawable.ic_search_big, label = "Search", route = "search", labelRes = R.string.navigationbar_musicappitems_search_title)
-    object Library : Routes(icon = R.drawable.ic_library_big, label = "Library", route = "library", labelRes = R.string.navigationbar_musicappitems_yourlibrary_title)
-    object Album : Routes(0, "Album", "album")
-    object Player : Routes(0, "Player", "player")
-    object Artist : Routes(0, "Artist", "artist")
-    object ArtistReleases : Routes(0, "ArtistReleases", "artistreleases")
-    object Playlist : Routes(0, "Playlist", "playlist")
-    object Show : Routes(0, "Show", "show")
-    object Episode : Routes(0, "Episode", "episode")
-    object Queue : Routes(0, "Queue", "queue")
-    object Liked : Routes(0, "Liked", "liked")
-    object LocalFiles : Routes(0, "LocalFiles", "localfiles")
+    /**
+     * Navigation destinations shown in the bottom bar / navigation rail.
+     * Segregated from non-tab [Routes] so non-tab routes never carry dummy `0` resource IDs (ISP/LSP).
+     */
+    sealed class TabRoute(
+        @DrawableRes val icon: Int,
+        label: String,
+        route: String,
+        @androidx.annotation.StringRes val labelRes: Int,
+    ) : Routes(label = label, route = route)
+
+    object Home : TabRoute(icon = R.drawable.ic_home_filled, label = "Home", route = "home", labelRes = R.string.navigationbar_musicappitems_home_title)
+    object Search : TabRoute(icon = R.drawable.ic_search_big, label = "Search", route = "search", labelRes = R.string.navigationbar_musicappitems_search_title)
+    object Library : TabRoute(icon = R.drawable.ic_library_big, label = "Library", route = "library", labelRes = R.string.navigationbar_musicappitems_yourlibrary_title)
+    object Album : Routes("Album", "album")
+    object Player : Routes("Player", "player")
+    object Artist : Routes("Artist", "artist")
+    object ArtistReleases : Routes("ArtistReleases", "artistreleases")
+    object Playlist : Routes("Playlist", "playlist")
+    object Show : Routes("Show", "show")
+    object Episode : Routes("Episode", "episode")
+    object Queue : Routes("Queue", "queue")
+    object Liked : Routes("Liked", "liked")
+    object LocalFiles : Routes("LocalFiles", "localfiles")
     /** Live Radio (radio/ module): search radio-browser.info, favorites, playback. */
-    object LiveRadio : Routes(0, "LiveRadio", "liveradio")
-    object HiddenSongs : Routes(0, "HiddenSongs", "hiddensongs")
-    object Equalizer : Routes(0, "Equalizer", "equalizer")
-    object Folder : Routes(0, "Folder", "folder")
-    object LocalPlaylist : Routes(0, "LocalPlaylist", "localplaylist")
-    object Category : Routes(0, "Category", "category")
-    object NewReleases : Routes(0, "NewReleases", "newreleases")
-    object Episodes : Routes(0, "Episodes", "episodes")
-    object NewEpisodes : Routes(0, "NewEpisodes", "newepisodes")
-    object Recap : Routes(0, "Recap", "recap")
-    object Recent : Routes(0, "Recent", "recent")
+    object LiveRadio : Routes("LiveRadio", "liveradio")
+    object HiddenSongs : Routes("HiddenSongs", "hiddensongs")
+    object Equalizer : Routes("Equalizer", "equalizer")
+    object Folder : Routes("Folder", "folder")
+    object LocalPlaylist : Routes("LocalPlaylist", "localplaylist")
+    object Category : Routes("Category", "category")
+    object NewReleases : Routes("NewReleases", "newreleases")
+    object Episodes : Routes("Episodes", "episodes")
+    object NewEpisodes : Routes("NewEpisodes", "newepisodes")
+    object Recap : Routes("Recap", "recap")
+    object Recent : Routes("Recent", "recent")
     /** The "What's New" feed behind the bell on Home. */
-    object WhatsNew : Routes(0, "WhatsNew", "whatsnew")
-    object Settings : Routes(0, "Settings", "settings")
-    object ParentSettings : Routes(0, "ParentSettings", "parentsettings")
-    object ParentHub : Routes(0, "ParentHub", "parenthub")
-    object About : Routes(0, "About", "about")
-    object Accounts : Routes(0, "Accounts", "accounts")
+    object WhatsNew : Routes("WhatsNew", "whatsnew")
+    object Settings : Routes("Settings", "settings")
+    object ParentSettings : Routes("ParentSettings", "parentsettings")
+    object ParentHub : Routes("ParentHub", "parenthub")
+    object About : Routes("About", "about")
+    object Accounts : Routes("Accounts", "accounts")
 }
 
 /** Builds a Browse-category route carrying the search genre and a display title. */

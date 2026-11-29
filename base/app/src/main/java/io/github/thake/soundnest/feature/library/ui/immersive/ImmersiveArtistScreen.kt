@@ -359,7 +359,12 @@ private fun ArtistOverviewContent(
                             icon = Icons.Rounded.Shuffle,
                             contentDescription = stringResource(R.string.immersive_shell_shuffle),
                             onClick = {
-                                if (tracks.isNotEmpty()) Graph.currentSongState.startShuffled(tracks.map { it.song })
+                                if (tracks.isNotEmpty()) {
+                                    val songs = tracks.map { it.song }
+                                    Graph.currentSongState.shuffle.value = true
+                                    Graph.currentSongState.updateQueue(songs)
+                                    SongPlayer.shufflePlay(songs)
+                                }
                             },
                             tint = if (isThisArtist && Graph.currentSongState.shuffle.value) Immersive.Accent else Immersive.Text,
                             size = SideButton,

@@ -117,7 +117,7 @@ class TrackAnalysis(
         val text = StringBuilder()
         for (t in barStarts) text.append(Math.round(t * 1e4)).append(',')
         for (t in modelBeats) text.append(Math.round(t * 1e4)).append(',')
-        io.github.thake.soundnest.automix.segue.SegueCodec.hex(text.toString().toByteArray())
+        AutomixConstants.sha256Hex(text.toString().toByteArray())
     }
     private val sections by lazy(LazyThreadSafetyMode.PUBLICATION) { Sections.detect(barNovelty) }
 
@@ -145,24 +145,7 @@ class TrackAnalysis(
         return Math.floorMod(i - anchor, 8)
     }
 
-    fun write(out: OutputStream) {
-        val o = DataOutputStream(out)
-        o.writeInt(VERSION)
-        o.writeDouble(duration); o.writeDouble(contentStart); o.writeDouble(contentEnd); o.writeDouble(loudnessDb)
-        o.writeInt(key); o.writeDouble(keyStrength); o.writeDouble(bpm); o.writeBoolean(steady)
-        writeGrid(o, head); writeGrid(o, tail)
-        o.writeInt(beats.size); beats.forEach(o::writeDouble)
-        o.writeInt(bars); barStarts.forEach(o::writeDouble)
-        for (a in listOf(barDb, barLowDb, barHighDb, barCentre, barNovelty)) a.forEach(o::writeFloat)
-        o.writeInt(phraseOffset); o.writeBoolean(stereo); o.writeDouble(headDown); o.writeDouble(tailDown); o.writeUTF(note.take(2000))
-        for (bar in 0 until bars) o.writeFloat(barVocalRisk.getOrElse(bar) { 0f })
-        o.writeUTF(audioKey)
-        for (bar in 0 until bars) o.writeFloat(barBassDb.getOrElse(bar) { -60f })
-        writePhase(o, headPhase); writePhase(o, tailPhase); o.writeFloat(headMetre); o.writeFloat(tailMetre)
-        o.writeInt(modelBeats.size); modelBeats.forEach(o::writeDouble)
-        o.writeInt(barDownConfidence.size); barDownConfidence.forEach(o::writeFloat)
-        o.flush()
-    }
+    fun write(out: OutputStream) = TrackAnalysisCodec.write(this, out)
 
     companion object {
         /** A bar with this share of it sung counts as sung. */
@@ -170,46 +153,11 @@ class TrackAnalysis(
         private const val SUNG_RISK = 0.95f
         private const val UNSUNG_RISK = 0.02f
 
-        const val VERSION = 4_10
+        const val VERSION = TrackAnalysisCodec.VERSION
 
-        fun read(input: InputStream): TrackAnalysis? {
-            val i = DataInputStream(input)
-            if (i.readInt() != VERSION) return null
-            val duration = i.readDouble(); val cs = i.readDouble(); val ce = i.readDouble(); val loud = i.readDouble()
-            val key = i.readInt(); val ks = i.readDouble(); val bpm = i.readDouble(); val steady = i.readBoolean()
-            val head = readGrid(i); val tail = readGrid(i)
-            val beats = DoubleArray(i.readInt()) { i.readDouble() }
-            val n = i.readInt()
-            val starts = DoubleArray(n) { i.readDouble() }
-            val arrays = List(5) { FloatArray(n) { i.readFloat() } }
-            val phrase = i.readInt(); val stereo = i.readBoolean(); val headDown = i.readDouble(); val tailDown = i.readDouble(); val note = i.readUTF()
-            val vocal = FloatArray(n) { i.readFloat() }
-            val audioKey = i.readUTF()
-            val bass = FloatArray(n) { i.readFloat() }
-            val headPhase = readPhase(i); val tailPhase = readPhase(i); val headMetre = i.readFloat(); val tailMetre = i.readFloat()
-            val modelBeats = DoubleArray(i.readInt()) { i.readDouble() }
-            val barDown = FloatArray(i.readInt()) { i.readFloat() }
-            return TrackAnalysis(duration, cs, ce, loud, key, ks, bpm, steady, head, tail, beats, starts,
-                arrays[0], arrays[1], arrays[2], arrays[3], arrays[4], phrase, stereo, headDown, tailDown, note, vocal,
-                audioKey, bass, headPhase, tailPhase, headMetre, tailMetre, modelBeats, barDown)
-        }
+        fun read(input: InputStream): TrackAnalysis? = TrackAnalysisCodec.read(input)
 
-        private fun gridKey(g: Grid, down: Double): String = io.github.thake.soundnest.automix.segue.SegueCodec.hex(
+        private fun gridKey(g: Grid, down: Double): String = AutomixConstants.sha256Hex(
             "${Math.round(g.first * 1e6)}|${Math.round(g.period * 1e9)}|${g.count}|${if (down.isNaN()) "-" else Math.round(down * 1e6).toString()}".toByteArray())
-
-        private fun writePhase(o: DataOutputStream, p: PhaseStats?) {
-            o.writeBoolean(p != null)
-            if (p != null) { o.writeLong(p.medianUs); o.writeLong(p.p95Us) }
-        }
-
-        private fun readPhase(i: DataInputStream): PhaseStats? = if (!i.readBoolean()) null else PhaseStats(i.readLong(), i.readLong())
-
-        private fun writeGrid(o: DataOutputStream, g: Grid?) {
-            o.writeBoolean(g != null)
-            if (g != null) { o.writeDouble(g.first); o.writeDouble(g.period); o.writeInt(g.count); o.writeDouble(g.steadiness); o.writeDouble(g.driftMs); o.writeDouble(g.contrast) }
-        }
-
-        private fun readGrid(i: DataInputStream): Grid? =
-            if (!i.readBoolean()) null else Grid(i.readDouble(), i.readDouble(), i.readInt(), i.readDouble(), i.readDouble(), i.readDouble())
     }
 }

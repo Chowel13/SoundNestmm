@@ -49,7 +49,7 @@ object PlaylistMerge {
 
     /** The songs of [source] (an album or a playlist) using narrow [Catalog] & [Playlists] ports (ISP). */
     suspend fun sourceTracks(catalog: Catalog, playlists: Playlists, source: Uri): List<Uri> = addable(
-        if (source.startsWith("spotify:album:")) readAll { catalog.albumTracks(source, it, 50) }
+        if (MediaKind.of(source) == MediaKind.ALBUM) readAll { catalog.albumTracks(source, it, 50) }
         else readAll { playlists.tracks(source, it, 100) }
     )
 

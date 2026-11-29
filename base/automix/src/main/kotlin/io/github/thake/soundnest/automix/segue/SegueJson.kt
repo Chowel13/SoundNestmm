@@ -130,7 +130,7 @@ object SegueCodec {
     /** SHA-256 of the canonical JSON without `origin`: two engines writing the same plan agree on it. */
     fun fingerprint(plan: SeguePlan): String = hex(SegueJson.write(tree(plan, withOrigin = false)).toByteArray(Charsets.UTF_8))
 
-    fun hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    fun hex(bytes: ByteArray): String = io.github.thake.soundnest.automix.AutomixConstants.sha256Hex(bytes)
 
     private fun tree(p: SeguePlan, withOrigin: Boolean): Map<String, Any?> = buildMap {
         put("schema", p.schema)

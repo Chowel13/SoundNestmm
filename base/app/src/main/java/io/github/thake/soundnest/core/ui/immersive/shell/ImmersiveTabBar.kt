@@ -194,11 +194,11 @@ internal fun TabBarContent(
 }
 
 @Composable
-private fun tabLabel(item: Routes): String =
-    if (item.labelRes != 0) stringResource(item.labelRes) else item.label
+private fun tabLabel(item: Routes.TabRoute): String =
+    stringResource(item.labelRes)
 
 @Composable
-private fun TabIcon(item: Routes, tint: Color) {
+private fun TabIcon(item: Routes.TabRoute, tint: Color) {
     Icon(
         painter = painterResource(item.icon),
         // The label right below names the tab for TalkBack; the standalone one has none.

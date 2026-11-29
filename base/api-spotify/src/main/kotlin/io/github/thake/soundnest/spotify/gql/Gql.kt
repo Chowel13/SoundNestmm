@@ -106,6 +106,8 @@ class SpotifyHttp(
     @Volatile private var deviceId: String = java.util.UUID.randomUUID().toString(),
     /** Keeps the client token across launches; null: minted once per launch, as before. */
     private val tokenStore: ClientTokenStore? = null,
+    /** Clock seam for deterministic token-expiry tests (DIP). */
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     val language: String get() = languageProvider()
 
@@ -116,9 +118,10 @@ class SpotifyHttp(
         browserUserAgent: String? = null,
         deviceId: String = java.util.UUID.randomUUID().toString(),
         tokenStore: ClientTokenStore? = null,
-    ) : this(http, bridge, { language }, browserUserAgent, deviceId, tokenStore)
+        clock: () -> Long = System::currentTimeMillis,
+    ) : this(http, bridge, { language }, browserUserAgent, deviceId, tokenStore, clock)
     private data class WebToken(val access: String, val expiresAtMs: Long, val clientId: String, val appVersion: String, val anonymous: Boolean,
-                                val fetchedAtMs: Long = System.currentTimeMillis())
+                                val fetchedAtMs: Long)
     private data class ClientToken(val value: String, val expiresAtMs: Long, val clientId: String = "")
 
     private val lock = Mutex()
@@ -178,14 +181,12 @@ class SpotifyHttp(
      * (0.3 to 2 s each, measured at startup).
      */
     suspend fun isSignedIn(): Boolean = lock.withLock {
-        if (web?.let { System.currentTimeMillis() - it.fetchedAtMs < SIGNED_IN_FRESH_MS } != true) web = null
+        if (web?.let { clock() - it.fetchedAtMs < SIGNED_IN_FRESH_MS } != true) web = null
         !webToken().anonymous
     }
 
     /** What the token in hand says (null: none yet), without asking the page; for logs only. */
     fun signedInHint(): Boolean? = web?.let { !it.anonymous }
-
-    private fun storedKey() = "$deviceId-web"
 
     /**
      * The account's token kept from the last launch while it is still valid (about an hour): the
@@ -203,13 +204,13 @@ class SpotifyHttp(
 
     /** Whether a request can go out now without the page (a token in hand or kept from the last launch). */
     fun hasToken(): Boolean {
-        val now = System.currentTimeMillis()
+        val now = clock()
         return web?.let { !it.anonymous && it.expiresAtMs - now > 60_000 } == true || storedWebToken(now) != null
     }
 
     /** The account's token, fetched again only when the cached one is missing or stale. */
     private suspend fun webToken(): WebToken {
-        val now = System.currentTimeMillis()
+        val now = clock()
         return web?.takeIf { it.expiresAtMs - now > 60_000 } ?: storedWebToken(now)?.also { web = it } ?: run {
             val t = bridge.call("token.get").jsonObject
             // A page that answers without a field (a build that changed) is a bridge error, not a crash.
@@ -220,6 +221,7 @@ class SpotifyHttp(
                 clientId = field("clientId").content,
                 appVersion = field("appVersion").content,
                 anonymous = t["isAnonymous"]?.jsonPrimitive?.contentOrNull == "true",
+                fetchedAtMs = clock(),
             ).also { w ->
                 web = w
                 if (!w.anonymous) runCatching {
@@ -234,10 +236,7 @@ class SpotifyHttp(
     /** Sends a request with browser headers. Returns the status and body text. */
     suspend fun send(method: String, url: String, body: String? = null, contentType: String = JSON_TYPE, accept: String = "application/json"): Pair<Int, String> {
         // The account's token only ever goes to Spotify itself over HTTPS.
-        val parsed = url.toHttpUrl()
-        require(parsed.scheme == "https") { "HTTPS required: ${parsed.scheme}" }
-        val host = parsed.host
-        require(host == "spotify.com" || host.endsWith(".spotify.com")) { "not a Spotify host: $host" }
+        SpotifyHostPolicy.requireAccountUrl(url)
         val (w, c) = tokens()
         val builder = Request.Builder().url(url)
             .header("authorization", "Bearer ${w.access}")
@@ -286,10 +285,10 @@ class SpotifyHttp(
      */
     suspend fun sendRaw(method: String, url: String, body: ByteArray?, headers: Map<String, String>): RawResponse {
         val target = url.toHttpUrl()
-        val kind = rawTarget(target.scheme, target.host) ?: throw IllegalArgumentException("not a Spotify address: ${target.host}")
+        val kind = SpotifyHostPolicy.rawTarget(target.scheme, target.host) ?: throw IllegalArgumentException("not a Spotify address: ${target.host}")
         val m = method.uppercase()
-        require(m in RAW_METHODS) { "method $method" }
-        val extra = headers.filterKeys { it.lowercase() !in RAW_DROPPED }
+        require(m in SpotifyHostPolicy.RAW_METHODS) { "method $method" }
+        val extra = SpotifyHostPolicy.filterRawHeaders(headers)
         val contentType = extra.entries.firstOrNull { it.key.equals("content-type", true) }?.value ?: JSON_TYPE
         val builder = Request.Builder().url(target)
         if (kind == RawTarget.ACCOUNT) {
@@ -325,10 +324,7 @@ class SpotifyHttp(
      * credentials and headers as in [send], bytes in and out. Returns the status and the body bytes.
      */
     suspend fun sendProto(method: String, url: String, body: ByteArray?): Pair<Int, ByteArray> {
-        val parsed = url.toHttpUrl()
-        require(parsed.scheme == "https") { "HTTPS required: ${parsed.scheme}" }
-        val host = parsed.host
-        require(host == "spotify.com" || host.endsWith(".spotify.com")) { "not a Spotify host: $host" }
+        SpotifyHostPolicy.requireAccountUrl(url)
         val (w, c) = tokens()
         val request = Request.Builder().url(url)
             .header("authorization", "Bearer ${w.access}")
@@ -357,7 +353,7 @@ class SpotifyHttp(
     }
 
     private suspend fun tokens(): Pair<WebToken, ClientToken> = lock.withLock {
-        val now = System.currentTimeMillis()
+        val now = clock()
         val w = webToken()
         fun fresh(t: ClientToken) = t.expiresAtMs - now > 3_600_000 && (t.clientId.isEmpty() || t.clientId == w.clientId)
         val c = client?.takeIf(::fresh)
@@ -405,30 +401,15 @@ class SpotifyHttp(
             ?: throw GqlException("clienttoken", "HTTP $code: ${text.take(200)}")
         val seconds = (granted["expires_after_seconds"] as? JsonPrimitive)?.long ?: 86_400
         val token = (granted["token"] as? JsonPrimitive)?.content ?: throw GqlException("clienttoken", "no token in the answer")
-        return ClientToken(token, System.currentTimeMillis() + seconds * 1000, w.clientId)
+        return ClientToken(token, clock() + seconds * 1000, w.clientId)
     }
 
     /** Who a raw request may go to: the account's own hosts (with its credentials) or Spotify's public CDN. */
     enum class RawTarget { ACCOUNT, PUBLIC }
 
     companion object {
-        private val RAW_METHODS = setOf("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")
-        /** The credentials and what the transport sets itself: never taken from an extension. */
-        private val RAW_DROPPED = setOf(
-            "authorization", "client-token", "cookie", "host", "content-length", "connection", "transfer-encoding",
-            "x-requested-with", "origin", "referer", "app-platform", "spotify-app-version",
-        )
-
         /** [RawTarget] for https on `spotify.com` / `*.spotify.com` / `spotifycdn.com` / `*.spotifycdn.com`; null for anything else. */
-        fun rawTarget(scheme: String, host: String): RawTarget? {
-            if (scheme != "https") return null
-            val h = host.lowercase()
-            return when {
-                h == "spotify.com" || h.endsWith(".spotify.com") -> RawTarget.ACCOUNT
-                h == "spotifycdn.com" || h.endsWith(".spotifycdn.com") -> RawTarget.PUBLIC
-                else -> null
-            }
-        }
+        fun rawTarget(scheme: String, host: String): RawTarget? = SpotifyHostPolicy.rawTarget(scheme, host)
 
         /** How long a signed-in check answers from the token just fetched (see isSignedIn). */
         const val SIGNED_IN_FRESH_MS = 10_000L

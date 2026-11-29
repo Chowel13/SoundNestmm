@@ -56,6 +56,13 @@ object Graph {
         ListenHistory.init(application)
         // Per-look accent colour before any screen draws.
         AccentPref.init(application)
+        // Wire overlay playback backends from feature packages into core SongPlayer (DIP).
+        SongPlayer.registerOverlayBackends(
+            listOf(
+                io.github.thake.soundnest.feature.spokenword.audible.playback.AudiblePlaybackBackend,
+                io.github.thake.soundnest.core.playback.LocalPlaybackBackend,
+            ),
+        )
         SongPlayer.startLibraryOutbox(application)
         LocalPlaylists.init(application)
         LibraryOrder.init(application)

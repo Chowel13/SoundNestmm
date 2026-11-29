@@ -143,14 +143,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
     private var lastCoverUrl: String? = null
     private var cover: Bitmap? = null
     private var coverJob: Job? = null
-    /**
-     * The last covers: a song heard again, or the one after an ad, shows its artwork at once
-     * instead of leaving the notification bare until the download ends. Bitmaps are never
-     * recycled by hand: the session, the notification and this cache may all hold one.
-     */
-    private val covers = object : LruCache<String, Bitmap>(COVER_CACHE_BYTES) {
-        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
-    }
+    private val coverLoader by lazy { CoverArtLoader(http, contentResolver) }
 
     private fun locString(resId: Int, vararg args: Any): String =
         HostLocale.localizedContext(this)?.getString(resId, *args) ?: getString(resId, *args)
@@ -421,15 +414,15 @@ class PlaybackService : MediaBrowserServiceCompat() {
     private fun loadCover(url: String?) {
         coverJob?.cancel()
         lastCoverUrl = url
-        cover = url?.let { covers.get(it) }?.takeIf { !it.isRecycled }
+        cover = coverLoader.cached(url)
         if (url.isNullOrBlank() || cover != null) return
         coverJob = scope.launch {
             // Retried with a growing pause: a failed load used to be forgotten.
             var attempt = 0
             while (true) {
-                val bitmap = withContext(Dispatchers.IO) { fetchCover(url) }
+                val bitmap = withContext(Dispatchers.IO) { coverLoader.fetch(url) }
                 if (bitmap != null) {
-                    covers.put(url, bitmap)
+                    coverLoader.put(url, bitmap)
                     if (url == lastCoverUrl) {
                         cover = bitmap
                         current?.let { apply(it); show(it) }
@@ -442,49 +435,6 @@ class PlaybackService : MediaBrowserServiceCompat() {
             }
             android.util.Log.w("Myspoti", "cover not loaded: $url")
         }
-    }
-
-    /** The cover as a bitmap of at most [COVER_MAX_PX], from a Spotify image id, a URL or a local content URI; null on failure. */
-    private fun fetchCover(url: String): Bitmap? {
-        // The same ids the app resolves for Glide (SpotifyImages.kt): profile and playlist items give them.
-        val resolved = when {
-            url.startsWith("spotify:image:") -> "https://i.scdn.co/image/" + url.removePrefix("spotify:image:")
-            url.startsWith("spotify:mosaic:") -> "https://mosaic.scdn.co/640/" + url.removePrefix("spotify:mosaic:").split(':').joinToString("")
-            else -> url
-        }
-        // An album cover comes in 64, 300 and 640 px under the same id: ask for the 640 one first
-        // (the queue and the next song may only carry the small one), the given size is the fallback.
-        val candidates = listOfNotNull(
-            Covers.large(resolved).takeIf { it != resolved },
-            resolved,
-        ).distinct()
-        for (candidate in candidates) {
-            val bytes = runCatching {
-                if (candidate.startsWith("http")) {
-                    http.newCall(Request.Builder().url(candidate).build()).execute().use { r ->
-                        if (r.isSuccessful) r.body.bytes() else null.also { android.util.Log.w("Myspoti", "cover http ${r.code} $candidate") }
-                    }
-                } else contentResolver.openInputStream(Uri.parse(candidate))?.use { it.readBytes() }
-            }.onFailure { android.util.Log.w("Myspoti", "cover $candidate: $it") }.getOrNull() ?: continue
-            decode(bytes)?.let { return it }
-        }
-        return null
-    }
-
-    /** Never decodes more pixels than needed, never keeps more than [COVER_MAX_PX] a side. */
-    private fun decode(bytes: ByteArray): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= COVER_MAX_PX) sample *= 2
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-            ?: return null
-        val longest = maxOf(bitmap.width, bitmap.height)
-        if (longest <= COVER_MAX_PX) return bitmap
-        val scale = COVER_MAX_PX.toFloat() / longest
-        return Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
-            (bitmap.height * scale).toInt().coerceAtLeast(1), true).also { if (it !== bitmap) bitmap.recycle() }
     }
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())

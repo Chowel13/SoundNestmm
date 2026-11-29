@@ -1,10 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package io.github.thake.soundnest.core.playback
 
-import io.github.thake.soundnest.feature.spokenword.audible.playback.AudiblePlayer
-
 /**
- * Uniform contract for overlay playback backends (such as [AudiblePlayer] and [LocalPlayer])
+ * Uniform contract for overlay playback backends (such as Audible and [LocalPlayer])
  * that take precedence over Spotify's Web Player inside [SongPlayer].
  *
  * Adding a new audio source only requires implementing [PlaybackBackend] and registering it
@@ -46,32 +44,6 @@ class OverlayBackendRouter(private val backends: List<PlaybackBackend>) {
     fun anyActive(): Boolean = active() != null
     fun anyHoldsFocus(): Boolean = backends.any { it.holdsFocus }
     fun stopAll() = backends.forEach { it.stop() }
-}
-
-object AudiblePlaybackBackend : PlaybackBackend {
-    override val id: String = "audible"
-    override val isActive: Boolean get() = AudiblePlayer.active.value
-    override val holdsFocus: Boolean get() = AudiblePlayer.holdsFocus
-
-    override fun isPlaying(): Boolean = AudiblePlayer.isPlaying()
-    override fun isPositionMoving(): Boolean = AudiblePlayer.isPlaying() && !AudiblePlayer.isBuffering()
-    override fun durationMs(): Long = AudiblePlayer.duration()
-    override fun positionMs(): Long = AudiblePlayer.position()
-
-    override fun resume() = AudiblePlayer.resume()
-    override fun pause() = AudiblePlayer.pause()
-    override fun next() = AudiblePlayer.next()
-    override fun previous() = AudiblePlayer.previous()
-    override fun seekTo(ms: Long) = AudiblePlayer.seekTo(ms)
-    override fun stop() = AudiblePlayer.stop()
-    override fun setSpeed(speed: Double): Boolean {
-        AudiblePlayer.setSpeed(speed)
-        return true
-    }
-    override fun skipBy(deltaMs: Long): Boolean {
-        AudiblePlayer.skipBy(deltaMs)
-        return true
-    }
 }
 
 object LocalPlaybackBackend : PlaybackBackend {

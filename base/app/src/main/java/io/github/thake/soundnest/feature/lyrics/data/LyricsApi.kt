@@ -132,10 +132,10 @@ object LyricsApi {
         scope.launch { runCatching { fetch(track) }; after.remove(track.key)?.let { prefetch(it) } }
     }
 
-    fun forget(track: Track) { cache.remove(track.key); health.forgetTrack(track.key); scope.launch { LyricsDisk.drop(track.key) } }
+    fun forget(track: Track) { cache.remove(track.key); health.forgetTrack(track.key); scope.launch { diskStore.drop(track.key) } }
 
     /** A setting changed what is looked for: every song is read again when next shown. */
-    fun forgetAll() { cache.clear(); health.forgetAll(); scope.launch { LyricsDisk.clear() } }
+    fun forgetAll() { cache.clear(); health.forgetAll(); scope.launch { diskStore.clear() } }
 
     /** Bumped when the lyrics sources changed and the cache was dropped: an open lyrics view reads its song again. */
     val sourcesTick = kotlinx.coroutines.flow.MutableStateFlow(0L)
@@ -146,7 +146,7 @@ object LyricsApi {
         val found = when (val c = cache[track.key]) {
             is Lyrics -> c
             is Miss -> null
-            else -> LyricsDisk.read(track.key)
+            else -> diskStore.read(track.key)
         }
         return found?.takeIf { it.synced && it.uncapped && !it.isEmpty }
     }
@@ -160,7 +160,7 @@ object LyricsApi {
         // One request per track even when the card and the full screen ask together.
         val job = synchronized(inFlight) {
             inFlight[track.key] ?: scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                LyricsDisk.read(track.key)?.also { cache[track.key] = it } ?: resolve(track)
+                diskStore.read(track.key)?.also { cache[track.key] = it } ?: resolve(track)
             }.also { created ->
                 inFlight[track.key] = created
                 created.invokeOnCompletion {
@@ -181,42 +181,147 @@ object LyricsApi {
      */
     data class Source(val id: String, val name: String, val words: Boolean = false, val setAside: String? = null)
 
-    private fun allSetAside(vararg ids: String): String? = ids.map { health.reason(it) }.takeIf { r -> r.all { it != null } }?.first()
+    private fun allSetAside(ids: List<String>): String? =
+        ids.map { health.reason(it) }.takeIf { r -> r.isNotEmpty() && r.all { it != null } }?.first()
 
-    private val WORD_SOURCES = setOf("amll", "lyricsplus", "lrcred", "netease", "kugou")
+    private fun <T> byHand(block: () -> T): T {
+        bypass.set(true)
+        try {
+            return block()
+        } finally {
+            bypass.remove()
+        }
+    }
+
+    private val providerRegistry: LyricsProviderRegistry by lazy {
+        LyricsProviderRegistry(
+            listOf(
+                DelegateLyricsProvider(
+                    id = "spotify",
+                    displayName = "Spotify",
+                    supportsWordSync = true,
+                    isExtraSource = false,
+                    requiresTrackId = true,
+                    healthIds = emptyList(),
+                    labelMatcher = { p, hasColors -> p == "spotify" || hasColors },
+                    manualFetcher = { track -> fromSpotify(track) },
+                ),
+                DelegateLyricsProvider(
+                    id = "amll",
+                    displayName = "AMLL TTML DB",
+                    supportsWordSync = true,
+                    isExtraSource = true,
+                    requiresTrackId = true,
+                    labelMatcher = { p, _ -> "amll" in p },
+                    manualFetcher = { track -> byHand { fromAmll(track.trackId) } },
+                ),
+                DelegateLyricsProvider(
+                    id = "lyricsplus",
+                    displayName = "LyricsPlus",
+                    supportsWordSync = true,
+                    isExtraSource = true,
+                    healthIds = LYRICS_PLUS,
+                    labelMatcher = { p, _ -> "lyricsplus" in p },
+                    manualFetcher = { track ->
+                        byHand {
+                            fromLyricsPlus(
+                                track.title.trim(),
+                                cleanTitle(track.title),
+                                track.artist.substringBefore(",").trim(),
+                                track.durationMs,
+                            )
+                        }
+                    },
+                ),
+                DelegateLyricsProvider(
+                    id = "lrcred",
+                    displayName = "lrc.red",
+                    supportsWordSync = true,
+                    isExtraSource = true,
+                    labelMatcher = { p, _ -> "lrc.red" in p },
+                    manualFetcher = { track ->
+                        byHand {
+                            fromLrcRed(
+                                track.title.trim(),
+                                cleanTitle(track.title),
+                                track.artist.substringBefore(",").trim(),
+                                track.durationMs,
+                            )
+                        }
+                    },
+                ),
+                DelegateLyricsProvider(
+                    id = "kugou",
+                    displayName = "Kugou",
+                    supportsWordSync = true,
+                    isExtraSource = true,
+                    labelMatcher = { p, _ -> "kugou" in p },
+                    manualFetcher = { track ->
+                        byHand {
+                            fromKugou(
+                                cleanTitle(track.title),
+                                track.artist.substringBefore(",").trim(),
+                                track.durationMs,
+                            )
+                        }
+                    },
+                ),
+                DelegateLyricsProvider(
+                    id = "lrclib",
+                    displayName = "LRCLIB",
+                    supportsWordSync = false,
+                    isExtraSource = false,
+                    labelMatcher = { p, _ -> "lrclib" in p },
+                    manualFetcher = { track ->
+                        val title = cleanTitle(track.title)
+                        val artist = track.artist.substringBefore(",").trim()
+                        val durationSec = (track.durationMs / 1000).toInt()
+                        byHand {
+                            lrclibGet(title, artist, track.album, durationSec)
+                                ?: lrclibSearch("$LRCLIB/search?track_name=${enc(title)}&artist_name=${enc(artist)}", title, artist, durationSec)
+                                ?: lrclibSearch("$LRCLIB/search?track_name=${enc(title)}", title, artist, durationSec)
+                        }
+                    },
+                ),
+                DelegateLyricsProvider(
+                    id = "netease",
+                    displayName = "NetEase",
+                    supportsWordSync = true,
+                    isExtraSource = true,
+                    labelMatcher = { p, _ -> "netease" in p },
+                    manualFetcher = { track ->
+                        val title = cleanTitle(track.title)
+                        val artist = track.artist.substringBefore(",").trim()
+                        val durationSec = (track.durationMs / 1000).toInt()
+                        byHand { fromNetEaseWords(title, artist, track.durationMs) ?: fromNetEase(title, artist, durationSec) }
+                    },
+                ),
+                DelegateLyricsProvider(
+                    id = "genius",
+                    displayName = "Genius",
+                    supportsWordSync = false,
+                    isExtraSource = false,
+                    requiresGenius = true,
+                    labelMatcher = { p, _ -> "genius" in p },
+                    manualFetcher = { track ->
+                        byHand { fromGenius(cleanTitle(track.title), track.artist.substringBefore(",").trim()) }
+                    },
+                ),
+            ),
+        )
+    }
 
     /** The providers that can be tried for [track], in the order the resolver prefers them. */
-    fun sources(track: Track): List<Source> = buildList {
-        if (!io.github.thake.soundnest.feature.parental.settings.FeatureGates.canShowLyrics()) return@buildList
-        if (track.trackId.isNotBlank()) add(Source("spotify", "Spotify", words = true))
-        if (io.github.thake.soundnest.feature.parental.settings.FeatureGates.canUseExtraLyricSources()) {
-            if (track.trackId.isNotBlank()) add(Source("amll", "AMLL TTML DB", true, allSetAside("amll")))
-            add(Source("lyricsplus", "LyricsPlus", true, allSetAside(*LYRICS_PLUS.toTypedArray())))
-            add(Source("lrcred", "lrc.red", true, allSetAside("lrcred")))
-            add(Source("kugou", "Kugou", true, allSetAside("kugou")))
-        }
-        add(Source("lrclib", "LRCLIB", false, allSetAside("lrclib")))
-        if (io.github.thake.soundnest.feature.parental.settings.FeatureGates.canUseExtraLyricSources()) {
-            add(Source("netease", "NetEase", true, allSetAside("netease")))
-        }
-        if (geniusOn) add(Source("genius", "Genius", false, allSetAside("genius")))
-    }
+    fun sources(track: Track): List<Source> = providerRegistry.availableSources(
+        track = track,
+        canShowLyrics = io.github.thake.soundnest.feature.parental.settings.FeatureGates.canShowLyrics(),
+        canUseExtraSources = io.github.thake.soundnest.feature.parental.settings.FeatureGates.canUseExtraLyricSources(),
+        geniusOn = geniusOn,
+        setAsideReason = ::allSetAside,
+    )
 
     /** The [Source.id] the shown [lyrics] came from, or null when unknown. */
-    fun sourceOf(lyrics: Lyrics): String? {
-        val p = lyrics.provider.orEmpty().lowercase()
-        return when {
-            "amll" in p -> "amll"
-            "lyricsplus" in p -> "lyricsplus"
-            "lrc.red" in p -> "lrcred"
-            "kugou" in p -> "kugou"
-            "lrclib" in p -> "lrclib"
-            "netease" in p -> "netease"
-            "genius" in p -> "genius"
-            lyrics.colors != null -> "spotify"
-            else -> null
-        }
-    }
+    fun sourceOf(lyrics: Lyrics): String? = providerRegistry.sourceIdOf(lyrics)
 
     /**
      * The lyrics of [track] from the provider [sourceId] alone ([Source.id]), asked at once (a
@@ -224,38 +329,28 @@ object LyricsApi {
      * replaces the song's lyrics in memory and storage; null (nothing changes) when it has none.
      */
     suspend fun fetchFrom(track: Track, sourceId: String): Lyrics? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        if (!io.github.thake.soundnest.feature.parental.settings.FeatureGates.canShowLyrics()) return@withContext null
-        if (sourceId in setOf("amll", "lyricsplus", "lrcred", "kugou", "netease") && !io.github.thake.soundnest.feature.parental.settings.FeatureGates.canUseExtraLyricSources()) return@withContext null
-        if (sourceId == "genius" && !geniusOn) return@withContext null
-        val asked = track.title.trim()
-        val title = cleanTitle(track.title)
-        val artist = track.artist.substringBefore(",").trim()
-        val durationMs = track.durationMs
-        val durationSec = (durationMs / 1000).toInt()
-        fun <T> byHand(block: () -> T): T { bypass.set(true); try { return block() } finally { bypass.remove() } }
-        val spotify = if (sourceId in WORD_SOURCES) runCatching { fromSpotify(track) }.getOrNull() else null
+        val provider = providerRegistry.find(sourceId) ?: return@withContext null
+        val allowed = providerRegistry.isAllowed(
+            provider = provider,
+            canShowLyrics = io.github.thake.soundnest.feature.parental.settings.FeatureGates.canShowLyrics(),
+            canUseExtraSources = io.github.thake.soundnest.feature.parental.settings.FeatureGates.canUseExtraLyricSources(),
+            geniusOn = geniusOn,
+        )
+        if (!allowed) return@withContext null
+        val spotify = if (provider.alignToSpotifyWhenManual) runCatching { fromSpotify(track) }.getOrNull() else null
         val found = try {
-            when (sourceId) {
-                "spotify" -> fromSpotify(track)
-                "amll" -> byHand { fromAmll(track.trackId) }
-                "lyricsplus" -> byHand { fromLyricsPlus(asked, title, artist, durationMs) }
-                "lrcred" -> byHand { fromLrcRed(asked, title, artist, durationMs) }
-                "kugou" -> byHand { fromKugou(title, artist, durationMs) }
-                "lrclib" -> byHand {
-                    lrclibGet(title, artist, track.album, durationSec)
-                        ?: lrclibSearch("$LRCLIB/search?track_name=${enc(title)}&artist_name=${enc(artist)}", title, artist, durationSec)
-                        ?: lrclibSearch("$LRCLIB/search?track_name=${enc(title)}", title, artist, durationSec)
-                }
-                "netease" -> byHand { fromNetEaseWords(title, artist, durationMs) ?: fromNetEase(title, artist, durationSec) }
-                "genius" -> byHand { fromGenius(title, artist) }
-                else -> null
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Log.d("LyricsApi", "$sourceId by hand: ${e.javaClass.simpleName}"); null }
+            provider.fetchManual(track)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d("LyricsApi", "$sourceId by hand: ${e.javaClass.simpleName}")
+            null
+        }
         val lyrics = found?.takeIf { !it.isEmpty } ?: return@withContext null
         // Words from another recording follow Spotify's own timing when that can be checked, and keep its colours.
         val chosen = if (lyrics.wordSynced && spotify != null) (alignTo(lyrics, spotify) ?: lyrics).copy(colors = spotify.colors) else lyrics
         cache[track.key] = chosen
-        LyricsDisk.write(track.key, chosen)
+        diskStore.write(track.key, chosen)
         Log.d("LyricsApi", "${track.title}: ${chosen.lines.size} lines from ${chosen.provider} (chosen: $sourceId)")
         chosen
     }
@@ -266,103 +361,22 @@ object LyricsApi {
         if (result == null && !extraSources && !extraSourcesOff && geniusOn)
             result = asking("genius", track) { fromGenius(cleanTitle(track.title), track.artist.substringBefore(",").trim()) }
         cache[track.key] = result ?: Miss()
-        result?.let { LyricsDisk.write(track.key, it) }
+        result?.let { diskStore.write(track.key, it) }
         Log.d("LyricsApi", "${track.title}: ${result?.let { "${it.lines.size} lines from ${it.provider}, synced=${it.synced}, words=${it.wordSynced}" } ?: "none"}")
         result
     } } finally {
         earlyByKey.remove(track.key)
     }
 
-    /**
-     * The lyrics of the last [MAX_FILES] tracks, one file each in private storage, so a song heard
-     * before is not looked up again after a restart. Only line- or word-synced lyrics are kept (a
-     * plain text or a Free-cap preview may just be a fallback of the moment), for [MAX_AGE_MS].
-     * The oldest file by last use goes first. Every call copes with there being no app (unit tests).
-     */
-    private object LyricsDisk {
-        private const val MAX_FILES = 300
-        private const val MAX_AGE_MS = 14 * 24 * 3_600_000L
-        private val dir: java.io.File? by lazy {
-            runCatching {
-                val files = io.github.thake.soundnest.core.di.Graph.app.filesDir
-                // lyrics_cache1 kept word timings moved by a wrong pairing (God's Plan off by 74 s): dropped once.
-                java.io.File(files, "lyrics_cache1").takeIf { it.exists() }?.deleteRecursively()
-                java.io.File(files, "lyrics_cache2").also { it.mkdirs() }
-            }.getOrNull()
-        }
-        private var writes = 0
-
-        private fun file(key: String): java.io.File? {
-            val sha = java.security.MessageDigest.getInstance("SHA-1").digest(key.toByteArray())
-            return dir?.let { java.io.File(it, sha.joinToString("") { b -> "%02x".format(b) } + ".json") }
-        }
-
-        fun read(key: String): Lyrics? = runCatching {
-            val f = file(key)?.takeIf { it.exists() } ?: return null
-            val o = JSONObject(f.readText())
-            if (o.getString("key") != key) return null
-            if (System.currentTimeMillis() - o.getLong("at") > MAX_AGE_MS) { f.delete(); return null }
-            f.setLastModified(System.currentTimeMillis()) // used just now: it stays
-            decode(o)
-        }.onFailure { Log.w("LyricsApi", "unreadable lyrics file: ${it.javaClass.simpleName}") }.getOrNull()
-
-        fun write(key: String, lyrics: Lyrics) {
-            if (!lyrics.synced || !lyrics.uncapped || lyrics.isEmpty) return
-            runCatching {
-                val f = file(key) ?: return
-                val o = encode(lyrics).put("key", key).put("at", System.currentTimeMillis())
-                io.github.thake.soundnest.core.util.writeTextSafely(f, o.toString(), sync = false)
-                if (++writes % 20 == 0) prune()
-            }.onFailure { Log.w("LyricsApi", "could not keep lyrics: ${it.javaClass.simpleName}") }
-        }
-
-        fun drop(key: String) { runCatching { file(key)?.delete() } }
-
-        fun clear() { runCatching { dir?.listFiles()?.forEach { it.delete() } } }
-
-        private fun prune() {
-            dir?.listFiles { f -> f.name.endsWith(".json") }
-                ?.sortedByDescending { it.lastModified() }?.drop(MAX_FILES)?.forEach { it.delete() }
-        }
-
-        fun encode(l: Lyrics) = JSONObject()
-            .put("synced", l.synced).put("language", l.language).put("provider", l.provider)
-            .put("trl", l.translationLanguage)
-            .put("colors", l.colors?.let { JSONArray(listOf(it.background, it.text, it.highlight)) })
-            .put("lines", JSONArray().also { arr ->
-                l.lines.forEach { line ->
-                    arr.put(JSONObject().put("t", line.timeMs).put("x", line.text).also { lo ->
-                        line.words?.let { ws -> lo.put("w", wordsJson(ws)) }
-                        line.translation?.let { lo.put("tr", it) }
-                        line.romanization?.let { lo.put("ro", it) }
-                        line.voice?.let { lo.put("v", it) }
-                        line.background?.let { lo.put("bg", it) }
-                        line.backgroundWords?.let { lo.put("bw", wordsJson(it)) }
-                    })
-                }
-            })
-
-        private fun wordsJson(ws: List<LyricWord>) = JSONArray().also { wa -> ws.forEach { w -> wa.put(JSONArray(listOf(w.startMs, w.endMs, w.text))) } }
-
-        private fun wordsOf(wa: JSONArray?) = wa?.let { List(it.length()) { j -> it.getJSONArray(j).let { w -> LyricWord(w.getLong(0), w.getLong(1), w.getString(2)) } } }
-
-        // Entries written before translations, voices and backing vocals existed lack their keys: they read as none.
-        fun decode(o: JSONObject): Lyrics {
-            val colors = o.optJSONArray("colors")?.let { LyricsColors(it.getInt(0), it.getInt(1), it.getInt(2)) }
-            val lines = o.getJSONArray("lines").let { arr ->
-                List(arr.length()) { i ->
-                    val lo = arr.getJSONObject(i)
-                    LyricLine(lo.getLong("t"), lo.getString("x"), wordsOf(lo.optJSONArray("w")),
-                        translation = lo.optString("tr").ifEmpty { null }, romanization = lo.optString("ro").ifEmpty { null },
-                        voice = if (lo.has("v")) lo.optInt("v") else null, background = lo.optString("bg").ifEmpty { null },
-                        backgroundWords = wordsOf(lo.optJSONArray("bw")))
-                }
-            }
-            return Lyrics(lines, o.getBoolean("synced"), o.optString("language").takeIf { it.isNotEmpty() && it != "null" },
-                o.optString("provider").takeIf { it.isNotEmpty() && it != "null" }, colors,
-                translationLanguage = o.optString("trl").takeIf { it.isNotEmpty() && it != "null" })
-        }
-    }
+    private val diskStore = LyricsDiskStore(
+        dirProvider = {
+            val files = io.github.thake.soundnest.core.di.Graph.app.filesDir
+            // lyrics_cache1 kept word timings moved by a wrong pairing (God's Plan off by 74 s): dropped once.
+            java.io.File(files, "lyrics_cache1").takeIf { it.exists() }?.deleteRecursively()
+            java.io.File(files, "lyrics_cache2").also { it.mkdirs() }
+        },
+        logWarn = { msg -> Log.w("LyricsApi", msg) },
+    )
 
     /**
      * [block] (blocking requests) waited for [ms] at most: a request going on past it is left to end
@@ -442,39 +456,8 @@ object LyricsApi {
      * must agree and stay within an intro's length; otherwise the words are not trusted (null)
      * and Spotify's own lines are shown.
      */
-    private fun alignTo(words: Lyrics, spotify: Lyrics?): Lyrics? {
-        if (spotify == null || !spotify.synced) return words
-        fun uniqueKeys(lines: List<io.github.thake.soundnest.feature.lyrics.data.LyricLine>) =
-            lines.map { matchKey(it.text) }.filter { it.length >= 6 }.groupingBy { it }.eachCount().filterValues { it == 1 }.keys
-        val theirs = spotify.lines.filter { it.timeMs > 0 && matchKey(it.text).length >= 6 }
-        val shared = uniqueKeys(theirs) intersect uniqueKeys(words.lines)
-        val theirAt = theirs.associateBy { matchKey(it.text) }
-        val gaps = words.lines.mapNotNull { l -> theirAt[matchKey(l.text)]?.takeIf { matchKey(l.text) in shared }?.let { it.timeMs - l.timeMs } }
-        if (gaps.size < 3) {
-            if (gaps.isEmpty()) return words
-            Log.d("LyricsApi", "${words.provider}: only ${gaps.size} lines to compare with Spotify's timing, Spotify's lines kept")
-            return null
-        }
-        val shift = gaps.sorted()[gaps.size / 2]
-        val agreeing = gaps.count { kotlin.math.abs(it - shift) <= ALIGN_TOLERANCE_MS }
-        if (agreeing < maxOf(3, (gaps.size * 0.6).toInt()) || kotlin.math.abs(shift) > MAX_ALIGN_SHIFT_MS) {
-            Log.d("LyricsApi", "${words.provider}: timing off Spotify's by $shift ms, $agreeing of ${gaps.size} lines agree: Spotify's lines kept")
-            return null
-        }
-        if (kotlin.math.abs(shift) < 60) return words
-        Log.d("LyricsApi", "${words.provider}: moved by $shift ms to Spotify's timing ($agreeing of ${gaps.size} lines)")
-        return words.copy(lines = words.lines.map { l ->
-            l.copy(timeMs = (l.timeMs + shift).coerceAtLeast(0), words = l.words?.map { w ->
-                w.copy(startMs = (w.startMs + shift).coerceAtLeast(0), endMs = if (w.endMs > 0) (w.endMs + shift).coerceAtLeast(0) else 0)
-            })
-        })
-    }
-
-    /** How far a paired line may sit from the usual gap and still agree with it. */
-    private const val ALIGN_TOLERANCE_MS = 1_500L
-
-    /** The most two recordings' intros are taken to differ by; more is another cut or a wrong pairing. */
-    private const val MAX_ALIGN_SHIFT_MS = 20_000L
+    private fun alignTo(words: Lyrics, spotify: Lyrics?): Lyrics? =
+        LyricsAlignment.alignTo(words, spotify) { msg -> Log.d("LyricsApi", msg) }
 
     /** Nothing from Spotify: LRCLIB, then (opt-in) NetEase and Genius, then Kugou. */
     private suspend fun lineFallbacks(track: Track): Lyrics? = coroutineScope {

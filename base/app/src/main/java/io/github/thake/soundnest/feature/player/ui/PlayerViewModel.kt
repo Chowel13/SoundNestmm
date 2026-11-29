@@ -1,18 +1,16 @@
 package io.github.thake.soundnest.feature.player.ui
 
 import io.github.thake.soundnest.core.di.Graph
-import android.content.Context
 import androidx.compose.runtime.State
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.thake.soundnest.core.model.SongsModel
 import io.github.thake.soundnest.core.playback.CurrentSongState
 import io.github.thake.soundnest.core.playback.SongPlayer
-import io.github.thake.soundnest.core.catalog.AppRepository
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
-class PlayerViewModel constructor(private val currentSongState: CurrentSongState = Graph.currentSongState, private val repository: AppRepository = Graph.repository) : ViewModel(){
+class PlayerViewModel constructor(private val currentSongState: CurrentSongState = Graph.currentSongState) : ViewModel(){
 
     val currentSongTitle: State<String> get() = currentSongState.title
     val currentSongSinger: State<String> get() = currentSongState.singer
@@ -38,7 +36,7 @@ class PlayerViewModel constructor(private val currentSongState: CurrentSongState
 
 
     // Spotify owns the queue (context + autoplay): skip in the engine.
-    fun playNextSongs(queueSongs : List<SongsModel>, context: Context) {
+    fun playNextSongs() {
         SongPlayer.swipeNext()
     }
 
@@ -55,7 +53,7 @@ class PlayerViewModel constructor(private val currentSongState: CurrentSongState
     fun goToArtist(trackId: String, fallbackName: String, navigate: (route: String) -> Unit) =
         io.github.thake.soundnest.feature.library.ui.ArtistChooser.goForTrack(trackId, fallbackName, navigate)
 
-    fun playPreviousSong(queueSongs : List<SongsModel>, context: Context) {
+    fun playPreviousSong() {
         SongPlayer.previous()
     }
     fun formatDuration(durationMillis: Long): String {

@@ -43,19 +43,6 @@ class CurrentSongState constructor() {
     val repeat = mutableStateOf(false)
     val likeState = mutableStateOf(false)
 
-    /**
-     * Starts shuffled playback of a full list (the shuffle button on playlist/album/liked
-     * screens): the queue becomes that list and shuffle turns on. Spotify shuffles its own
-     * context and picks the first track itself; the now-playing state follows the engine
-     * (no guessed track shown meanwhile).
-     */
-    fun startShuffled(songs: List<SongsModel>) {
-        if (songs.isEmpty()) return
-        shuffle.value = true
-        updateQueue(songs)
-        SongPlayer.shufflePlay(songs)
-    }
-
     fun updateRepeatState(newRepeatState : Boolean){
         repeat.value = newRepeatState
     }

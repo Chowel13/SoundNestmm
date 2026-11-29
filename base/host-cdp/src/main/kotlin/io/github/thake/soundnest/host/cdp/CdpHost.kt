@@ -1,8 +1,10 @@
 package io.github.thake.soundnest.host.cdp
 
+import io.github.thake.soundnest.spotify.bridge.BridgeException
 import io.github.thake.soundnest.spotify.bridge.BridgeHost
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
@@ -45,14 +47,21 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
     }
 
     override suspend fun evaluateValue(script: String): String? {
-        val res = send(
-            "Runtime.evaluate",
-            buildJsonObject {
-                put("expression", script)
-                put("awaitPromise", false)
-                put("returnByValue", true)
-            },
-        )
+        val res = try {
+            send(
+                "Runtime.evaluate",
+                buildJsonObject {
+                    put("expression", script)
+                    put("awaitPromise", false)
+                    put("returnByValue", true)
+                },
+            )
+        } catch (t: Throwable) {
+            throw BridgeException(t.message ?: "CDP Runtime.evaluate failed").apply { initCause(t) }
+        }
+        res["exceptionDetails"]?.let { details ->
+            throw BridgeException("JS exception in CDP evaluateValue: $details")
+        }
         return res["result"]?.jsonObject?.get("value")?.toString()
     }
 
@@ -74,7 +83,10 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
     private suspend fun send(method: String, params: JsonObject): JsonObject = listener.send(socket, method, params)
 
     internal class Listener : WebSocketListener() {
-        val messages = MutableSharedFlow<String>(extraBufferCapacity = 256)
+        val messages = MutableSharedFlow<String>(
+            extraBufferCapacity = 256,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
         private val ids = AtomicInteger(0)
         private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonObject>>()
         val opened = CompletableDeferred<Unit>()

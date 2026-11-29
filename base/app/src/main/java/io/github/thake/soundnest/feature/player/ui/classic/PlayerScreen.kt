@@ -1113,7 +1113,7 @@ fun PlayerFull(
                 .pressable {
                     // The queue itself is already in shuffled order when shuffle
                     // is on (reordered once at toggle) — never re-shuffle per tap.
-                    playerViewModel.playPreviousSong(queueSongs, context)
+                    playerViewModel.playPreviousSong()
                 }
                 .wrapContentSize()
                 .size(40.dp)
@@ -1168,7 +1168,7 @@ fun PlayerFull(
                 .size(io.github.thake.soundnest.core.ui.look.MinTouch)
                 .pressable {
 
-                    playerViewModel.playNextSongs(queueSongs, context)
+                    playerViewModel.playNextSongs()
                 }
                 .wrapContentSize()
                 .size(40.dp)
