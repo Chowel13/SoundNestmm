@@ -405,12 +405,17 @@ class NativeEngine(
         val index = cmd.stateRef?.stateIndex
         if (sm == null || sm.states.isEmpty() || index == null || index !in sm.states.indices) {
             // Playback moved to another device: `state_clear` with no state_ref (connect capture).
-            current?.let { finalize(it, "remote", null); player.stop() }
+            current?.let { cur ->
+                runCatching { finalize(cur, "remote", null) }
+                    .onFailure { emit(EngineEvent.Failure("finalize on state_clear: ${it.message}")) }
+                player.stop()
+            }
             current = null
             machine = null
             _playsElsewhere.value = true
             publishNow(null, 0, false)
-            putState(null, null, false, null, null, "state_clear")
+            runCatching { putState(null, null, false, null, null, "state_clear") }
+                .onFailure { emit(EngineEvent.Failure("state_clear: ${it.message}")) }
             return
         }
         _playsElsewhere.value = false

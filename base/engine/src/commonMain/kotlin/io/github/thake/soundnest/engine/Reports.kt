@@ -97,7 +97,7 @@ internal object Reports {
         put("ms_nominal_played", p.msPlayed)
         put("session_id", sessionId)
         put("sequence_id", 0)
-        if (nextPlaybackId != null) put("next_playback_id", nextPlaybackId) else put("next_playback_id", JsonNull)
+        if (nextPlaybackId != null) put("next_playback_id", nextPlaybackId)
         put("playback_service", "track-playback")
     }
 

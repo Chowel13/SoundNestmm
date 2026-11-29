@@ -10,7 +10,11 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.IOException
@@ -79,5 +83,42 @@ class NativeEngineResilienceTest {
         } finally {
             engineScope.cancel()
         }
+    }
+
+    @Test
+    fun `streamVerification omits next_playback_id when null instead of emitting JsonNull`() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.start()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = false, seekTo = 0))
+        rig.engine.handlePlayerEvent(PlayerEvent.Loaded(153_889))
+        rig.engine.handlePlayerEvent(PlayerEvent.Playing(0))
+        rig.engine.handleDealerFrame(
+            """{"type":"message","uri":"hm://track-playback/v1/command","payloads":[{"type":"replace_state","state_machine":null,"state_ref":null}]}""",
+        )
+
+        val melodyBody = rig.http.requests.last { "/melody/v1/msg/batch" in it.url }.body!!.decodeToString()
+        assertFalse(""""next_playback_id":null""" in melodyBody, "next_playback_id must be omitted when null (Spotify Melody rejects JsonNull with 400): $melodyBody")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `state_clear still stops player clears state and sends state_clear when melody returns HTTP 400`() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.start()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = false, seekTo = 0))
+        rig.engine.handlePlayerEvent(PlayerEvent.Loaded(153_889))
+        rig.engine.handlePlayerEvent(PlayerEvent.Playing(0))
+
+        // Simulate Spotify Melody returning 400 Malformed payload on finalize
+        rig.http.failNext("/melody/v1/msg/batch", status = 400, times = 5)
+
+        rig.engine.handleDealerFrame(
+            """{"type":"message","uri":"hm://track-playback/v1/command","payloads":[{"type":"replace_state","state_machine":null,"state_ref":null}]}""",
+        )
+
+        assertTrue("stop" in rig.player.calls, "player.stop() must still be called when finalize melody fails")
+        assertNull(rig.engine.now.value, "now playing state must be cleared on state_clear")
+        assertTrue(rig.engine.playsElsewhere.value, "playsElsewhere must become true on state_clear")
+        assertTrue("state_clear" in rig.http.debugSources(), "state_clear PUT must still be sent even if melody fails")
     }
 }
