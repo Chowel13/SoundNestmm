@@ -34,6 +34,7 @@ class WebPlayerSelfHealerTest {
         WebPlayerSelfHealer.isSignedIn = { true }
         WebPlayerSelfHealer.isParentController = { false }
         WebPlayerSelfHealer.isDataSaverActive = { false }
+        WebPlayerSelfHealer.isOverlayPlaying = { false }
         WebPlayerSelfHealer.isPlayingNow = { false }
         WebPlayerSelfHealer.isApiReady = { true }
         WebPlayerSelfHealer.isNetworkValidated = { true }
@@ -57,26 +58,33 @@ class WebPlayerSelfHealerTest {
 
     @Test
     fun skipsReloadWhenHealthyOrOfflineOrPlayingOrDataSaver() = runBlocking {
-        // Healthy: has devices
+        // Speculative foreground_resume: healthy when devices exist
         WebPlayerSelfHealer.listDevicesCount = { 3 }
-        assertFalse(WebPlayerSelfHealer.checkAndHealIfWedged(context, "play_not_taken"))
+        assertFalse(WebPlayerSelfHealer.checkAndHealIfWedged(context, "foreground_resume"))
 
-        // Healthy: has player state
+        // Speculative foreground_resume: healthy when player state exists
         WebPlayerSelfHealer.listDevicesCount = { 0 }
         WebPlayerSelfHealer.hasPlayerState = { true }
-        assertFalse(WebPlayerSelfHealer.checkAndHealIfWedged(context, "play_not_taken"))
+        assertFalse(WebPlayerSelfHealer.checkAndHealIfWedged(context, "foreground_resume"))
 
-        // Offline
+        // Offline blocks both speculative and reactive heals
         WebPlayerSelfHealer.hasPlayerState = { false }
         WebPlayerSelfHealer.isNetworkValidated = { false }
         assertFalse(WebPlayerSelfHealer.checkAndHealIfWedged(context, "play_not_taken"))
+        assertFalse(WebPlayerSelfHealer.checkAndHealIfWedged(context, "resume_not_taken"))
 
-        // Actively playing
+        // Actively playing blocks foreground_resume and resume_not_taken
         WebPlayerSelfHealer.isNetworkValidated = { true }
         WebPlayerSelfHealer.isPlayingNow = { true }
+        assertFalse(WebPlayerSelfHealer.checkAndHealIfWedged(context, "foreground_resume"))
+        assertFalse(WebPlayerSelfHealer.checkAndHealIfWedged(context, "resume_not_taken"))
+
+        // Overlay backend (local file / Audible) playing blocks even play_not_taken
+        WebPlayerSelfHealer.isOverlayPlaying = { true }
         assertFalse(WebPlayerSelfHealer.checkAndHealIfWedged(context, "play_not_taken"))
 
-        // Data saver active
+        // Data saver active blocks all heals
+        WebPlayerSelfHealer.isOverlayPlaying = { false }
         WebPlayerSelfHealer.isPlayingNow = { false }
         WebPlayerSelfHealer.isDataSaverActive = { true }
         assertFalse(WebPlayerSelfHealer.checkAndHealIfWedged(context, "play_not_taken"))
@@ -87,6 +95,24 @@ class WebPlayerSelfHealerTest {
         assertFalse(WebPlayerSelfHealer.checkAndHealIfWedged(context, "foreground_resume"))
 
         assertEquals(0, reloadCount)
+    }
+
+    @Test
+    fun reloadsOnReactivePlayOrResumeNotTakenEvenWithStaleStateAndDevices() = runBlocking {
+        // Reproduce wedged Harmony WebView: stale player.state != null, devices == 1, audioInfo ok
+        WebPlayerSelfHealer.hasPlayerState = { true }
+        WebPlayerSelfHealer.listDevicesCount = { 1 }
+        WebPlayerSelfHealer.probeAudioInfoOk = { true }
+
+        // Reactive resume_not_taken must heal despite stale state/device
+        assertTrue(WebPlayerSelfHealer.checkAndHealIfWedged(context, "resume_not_taken"))
+        assertEquals(1, reloadCount)
+
+        // Reactive play_not_taken must heal even if old track still reports playing
+        nowMs += 65_000L
+        WebPlayerSelfHealer.isPlayingNow = { true }
+        assertTrue(WebPlayerSelfHealer.checkAndHealIfWedged(context, "play_not_taken"))
+        assertEquals(2, reloadCount)
     }
 
     @Test

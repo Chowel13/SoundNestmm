@@ -1699,7 +1699,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             // The shuffle goes with the play: a set_shuffling sent just before was undone by it.
             val shuffle = shuffleChosen ?: _state.value?.shuffle
             val played = runCatching { a.play(contextUri, trackUri, index, positionMs, order, shuffle) }
-                .onFailure { bridge.logger?.invoke("play outside the page failed (${it.message}): the page plays") }
+                .onFailure { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    bridge.logger?.invoke("play outside the page failed (${e.message}): the page plays")
+                }
             if (played.isSuccess) return
         }
         playAsked(contextUri, trackUri, index, positionMs, order, origin = if (mirroring) "mirror" else "user")
@@ -1822,21 +1825,30 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         // A long fade is still playing: the song is only marked paused once it is.
         if (fadeMs <= PAUSE_MS) pausedByUser = true
         endCrossfade(restore = true)
-        // Nothing playing (no state yet, or already paused): nothing to send. A pause on the
-        // orphan session a fresh page finds makes the page claim it with a transfer first —
-        // refused with a 402 on some free accounts, and the page then hung ~13 s on it (tester
-        // report, beta.9). An ad keeps the old song's state paused-looking: sent then.
+        // Nothing playing on a fresh page (no state yet and no local media): nothing to send.
+        // A pause on the orphan session a fresh page finds makes the page claim it with a transfer
+        // first — refused with a 402 on some free accounts, and the page then hung ~13 s on it
+        // (tester report, beta.9). When a session already exists (s != null), an explicit user
+        // pause (fadeMs <= PAUSE_MS) is always sent even if cached state.isPaused is true, so a
+        // desynced WebView cannot trap the user unable to stop playback.
         var s = _state.value
         if (!_adPlaying.value && (s == null || s.isPaused) && remoteActive) {
             runCatching { refresh() }
             s = _state.value
         }
-        if (!_adPlaying.value && (s == null || s.isPaused)) {
+        val explicitPause = fadeMs <= PAUSE_MS
+        val mediaPlaying = lastMedia?.paused == false
+        val skip = !_adPlaying.value && when {
+            s == null -> !mediaPlaying
+            s.isPaused -> !explicitPause && !mediaPlaying
+            else -> false
+        }
+        if (skip) {
             bridge.logger?.invoke("pause: nothing plays, not sent")
             return
         }
         val level = lastMedia?.level?.takeIf { it > 0.01 }
-        val fadeOut = level != null && !_adPlaying.value && lastMedia?.active != false
+        val fadeOut = level != null && !_adPlaying.value && lastMedia?.active != false && (s?.isPaused == false || mediaPlaying)
         if (fadeOut) {
             fadeBack?.cancel()
             // A rise cancelled here leaves no one to end its mark; the pause owns the level now.
@@ -1888,7 +1900,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         if (nativeAudio != null && (nativeAudio.holdsPlayback || lastMedia?.active != true)) {
             pausedByUser = false
             val resumed = runCatching { nativeAudio.resume() }
-                .onFailure { bridge.logger?.invoke("resume outside the page failed (${it.message}): falling back to the page") }
+                .onFailure { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    bridge.logger?.invoke("resume outside the page failed (${e.message}): falling back to the page")
+                }
             if (resumed.isSuccess) return
         }
         // The user's pick around an ad they paused during: played now, in one play (held by
@@ -1951,7 +1966,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         try {
             command("player.resume")
         } catch (e: Throwable) {
-            runCatching { restoreLevel() }
+            // Must run under NonCancellable: if a newer tap cancelled this resume while media.rise
+            // had armed silence, restoreLevel() would otherwise fail with CancellationException and
+            // leave the media element muted.
+            withContext(NonCancellable) { runCatching { restoreLevel() } }
             fadeBackTo = null
             throw e
         }

@@ -539,7 +539,7 @@ object SongPlayer {
         // A play, pause or skip still waiting (a slow page, a page still loading) belongs to the
         // session that ends: it is dropped, not sent once the next account's page is ready.
         sessionGen.incrementAndGet()
-        transportGen.incrementAndGet()
+        bumpTransportGen()
         runningTransport?.cancel()
         pendingTrackId = null
         pendingItemUri = null
@@ -1042,6 +1042,9 @@ object SongPlayer {
 
     private val transportLock = kotlinx.coroutines.sync.Mutex()
     private val transportGen = java.util.concurrent.atomic.AtomicInteger()
+    private val transportGenFlow = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    private fun bumpTransportGen(): Int = transportGen.incrementAndGet().also { transportGenFlow.value = it }
 
     /** Moved by [clearSession]: a transport started for an account that signed out is never sent. */
     private val sessionGen = java.util.concurrent.atomic.AtomicInteger()
@@ -1073,7 +1076,7 @@ object SongPlayer {
         done: ((ok: Boolean) -> Unit)? = null,
         block: suspend (isLatest: () -> Boolean) -> Unit,
     ) {
-        val gen = transportGen.incrementAndGet()
+        val gen = bumpTransportGen()
         val session = sessionGen.get()
         runningTransport?.let { job ->
             val held = SystemClock.elapsedRealtime() - runningSince
@@ -1150,6 +1153,22 @@ object SongPlayer {
     @Volatile private var runningTransport: kotlinx.coroutines.Job? = null
     @Volatile private var runningSince = 0L
 
+    private suspend fun awaitStateOrSuperseded(
+        timeoutMs: Long,
+        isLatest: () -> Boolean,
+        predicate: (PlayerState?) -> Boolean,
+    ): Boolean {
+        val currentGen = transportGen.get()
+        val matched = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            kotlinx.coroutines.flow.combine(api.player.state, transportGenFlow) { state, gen ->
+                state to gen
+            }.first { (state, gen) ->
+                gen != currentGen || !isLatest() || predicate(state)
+            }
+        }
+        return matched != null && isLatest() && predicate(matched.first)
+    }
+
     /**
      * Plays [itemUri], then checks that the page really moved to it; a play the page lost
      * (busy, reloading) is sent once more instead of leaving the old song playing.
@@ -1157,11 +1176,9 @@ object SongPlayer {
     private suspend fun playChecked(itemUri: String, isLatest: () -> Boolean, play: suspend () -> Unit) {
         play()
         repeat(2) { attempt ->
-            val moved = kotlinx.coroutines.withTimeoutOrNull(PLAY_CHECK_MS) {
-                api.player.state.first { it?.item?.uri == itemUri || !isLatest() }
-            }
-            if (moved != null || !isLatest()) {
-                if (moved != null) WebPlayerSelfHealer.recordHealthy()
+            val moved = awaitStateOrSuperseded(PLAY_CHECK_MS, isLatest) { it?.item?.uri == itemUri }
+            if (moved || !isLatest()) {
+                if (moved) WebPlayerSelfHealer.recordHealthy()
                 return
             }
             if (attempt == 0) { Log.w(TAG, "play of $itemUri not taken: sent again"); play() }
@@ -1181,6 +1198,45 @@ object SongPlayer {
             if (readyAgain && isLatest()) {
                 Log.i(TAG, "re-sending play of $itemUri after Web Player self-heal")
                 play()
+            }
+        }
+    }
+
+    /**
+     * Resumes playback, then verifies that the player actually unpaused. If a wedged WebView
+     * silently returns `ok` while staying paused, retries with an explicit `play(...)` (which
+     * also re-engages NativeAudio on Premium) and, if still stuck, triggers WebPlayerSelfHealer.
+     */
+    private suspend fun resumeChecked(uri: String, isLatest: () -> Boolean) {
+        api.player.resume()
+        if (uri.isBlank() || !isLatest()) return
+        if (awaitStateOrSuperseded(EPISODE_RESUME_CHECK_MS, isLatest) { it?.isPaused == false }) {
+            WebPlayerSelfHealer.recordHealthy()
+            return
+        }
+        if (!isLatest() || !playing || overlayBackends.anyActive()) return
+        val ctx = _nowPlaying.value.contextUri.ifBlank { uri }
+        val trackUri = uri.takeIf { ctx != it }
+        Log.i(TAG, "resume not taken: playing $uri again (${queueTag()})")
+        runCatching { api.player.play(ctx, trackUri = trackUri, positionMs = getCurrentPosition()) }
+        if (awaitStateOrSuperseded(PLAY_CHECK_MS, isLatest) { it?.isPaused == false }) {
+            WebPlayerSelfHealer.recordHealthy()
+            return
+        }
+        if (!isLatest() || !playing || overlayBackends.anyActive()) return
+        val healed = try {
+            WebPlayerSelfHealer.healIfWedged(Graph.app, "resume_not_taken")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+        if (healed && isLatest() && playing && !overlayBackends.anyActive()) {
+            kotlinx.coroutines.delay(1_000L)
+            val readyAgain = kotlinx.coroutines.withTimeoutOrNull(READY_WAIT_MS) { api.ready.first { it } } != null
+            if (readyAgain && isLatest() && playing && !overlayBackends.anyActive()) {
+                Log.i(TAG, "re-sending play of $uri after Web Player self-heal")
+                runCatching { api.player.play(ctx, trackUri = trackUri, positionMs = getCurrentPosition()) }
             }
         }
     }
@@ -1347,23 +1403,8 @@ object SongPlayer {
         // Tapped on the restored mini player while the Web Player is still loading.
         if (!stateSeen) resumeWhenReady = true
         val uri = _nowPlaying.value.uri
-        transport(checkAfter = true) { api.player.resume() }
+        transport(checkAfter = true) { isLatest -> resumeChecked(uri, isLatest) }
         jamFollowUp(wantPaused = false)
-        // An episode ignored by a plain resume (the page's element stays paused, which is what
-        // "the podcast stopped and the play button does nothing" was — B11) is asked for again
-        // by its uri, where it was. Music keeps the plain resume: it never showed that.
-        if (!uri.startsWith("spotify:episode:")) return
-        scope.launch {
-            kotlinx.coroutines.delay(EPISODE_RESUME_CHECK_MS)
-            if (!playing || overlayBackends.anyActive()) return@launch
-            val s = api.player.state.value
-            if (s?.item?.uri == uri && s.isPaused) {
-                Log.i(TAG, "episode resume not taken: playing $uri again (${queueTag()})")
-                // In its show: played alone, Spotify goes on with its own autoplay after the episode.
-                val ctx = _nowPlaying.value.contextUri.ifBlank { uri }
-                runCatching { api.player.play(ctx, trackUri = uri.takeIf { ctx != it }, positionMs = getCurrentPosition()) }
-            }
-        }
     }
 
     private const val BY_CALL = "phone call"

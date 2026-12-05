@@ -45,8 +45,17 @@ object WebPlayerSelfHealer {
     @Volatile internal var isParentController: (Context) -> Boolean = {
         DeviceRoleStore.currentRole(it) == DeviceRole.PARENT_CONTROLLER
     }
+    @Volatile internal var isOverlayPlaying: () -> Boolean = {
+        runCatching {
+            LocalPlayer.active.value ||
+                io.github.thake.soundnest.feature.spokenword.audible.playback.AudiblePlayer.active.value
+        }.getOrDefault(false)
+    }
     @Volatile internal var isPlayingNow: () -> Boolean = {
-        runCatching { SongPlayer.isPlaying() || LocalPlayer.active.value }.getOrDefault(false)
+        runCatching {
+            isOverlayPlaying() ||
+                (SoundNestRuntime.isStarted && SoundNestRuntime.api.player.state.value?.isPaused == false)
+        }.getOrDefault(false)
     }
     @Volatile internal var isApiReady: () -> Boolean = {
         runCatching { SoundNestRuntime.isStarted && SoundNestRuntime.api.ready.value }.getOrDefault(false)
@@ -125,27 +134,36 @@ object WebPlayerSelfHealer {
         if (!isSignedIn(context)) return false
         if (isParentController(context)) return false
         if (isDataSaverActive()) return false
-        if (isPlayingNow()) return false
+        if (isOverlayPlaying()) return false
+        val isSpeculative = reason == "foreground_resume"
+        if (reason != "play_not_taken" && isPlayingNow()) return false
         if (!isApiReady()) {
             return isNetworkValidated(context) && triggerRetryFailedLoad()
         }
         if (!isNetworkValidated(context)) return false
-        if (hasPlayerState()) {
-            recordHealthy()
-            return false
-        }
 
-        val devicesCount = listDevicesCount()
-        if (devicesCount > 0) {
-            recordHealthy()
-            return false
-        }
+        // Reactive command failures (play_not_taken, resume_not_taken, transport_timeout) mean
+        // the Web Player already failed to act on a user command. A wedged Harmony WebView often
+        // still reports a stale non-null player.state, 1 device, and fast audioInfo while ignoring
+        // every play/resume command — so do not bail out on those heuristics for reactive heals.
+        if (isSpeculative) {
+            if (hasPlayerState()) {
+                recordHealthy()
+                return false
+            }
 
-        // Confirm wedged: devices=[] (or timed out) AND player.state==null AND audioInfo hangs/fails
-        val audioOk = probeAudioInfoOk()
-        if (audioOk && devicesCount == 0 && reason == "foreground_resume") {
-            // AudioInfo still responds quickly -> page is alive, don't reload speculatively on resume.
-            return false
+            val devicesCount = listDevicesCount()
+            if (devicesCount > 0) {
+                recordHealthy()
+                return false
+            }
+
+            // Confirm wedged: devices=[] (or timed out) AND player.state==null AND audioInfo hangs/fails
+            val audioOk = probeAudioInfoOk()
+            if (audioOk && devicesCount == 0) {
+                // AudioInfo still responds quickly -> page is alive, don't reload speculatively on resume.
+                return false
+            }
         }
 
         return requestReloadIfAllowed(reason)
@@ -191,7 +209,18 @@ object WebPlayerSelfHealer {
         isSignedIn = { OnboardingSettings.isLoggedIn(it) }
         isDataSaverActive = { DataSaver.active }
         isParentController = { DeviceRoleStore.currentRole(it) == DeviceRole.PARENT_CONTROLLER }
-        isPlayingNow = { runCatching { SongPlayer.isPlaying() || LocalPlayer.active.value }.getOrDefault(false) }
+        isOverlayPlaying = {
+            runCatching {
+                LocalPlayer.active.value ||
+                    io.github.thake.soundnest.feature.spokenword.audible.playback.AudiblePlayer.active.value
+            }.getOrDefault(false)
+        }
+        isPlayingNow = {
+            runCatching {
+                isOverlayPlaying() ||
+                    (SoundNestRuntime.isStarted && SoundNestRuntime.api.player.state.value?.isPaused == false)
+            }.getOrDefault(false)
+        }
         isApiReady = { runCatching { SoundNestRuntime.isStarted && SoundNestRuntime.api.ready.value }.getOrDefault(false) }
         hasPlayerState = { runCatching { SoundNestRuntime.api.player.state.value != null }.getOrDefault(false) }
         listDevicesCount = {
